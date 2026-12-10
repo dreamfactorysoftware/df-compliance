@@ -4,6 +4,7 @@ namespace DreamFactory\Core\Compliance;
 
 use DreamFactory\Core\Compliance\Commands\RootAdmin as RootAdminCommand;
 use DreamFactory\Core\Compliance\Handlers\Events\EventHandler;
+use DreamFactory\Core\Compliance\Resources\System\ComplianceSetting;
 use DreamFactory\Core\Compliance\Resources\System\ServiceReport;
 use DreamFactory\Core\System\Components\SystemResourceManager;
 use DreamFactory\Core\Enums\LicenseLevel;
@@ -78,6 +79,17 @@ class ServiceProvider extends \Illuminate\Support\ServiceProvider
                     'label'                 => 'Service Reports',
                     'description'           => 'Allows management of service report(s).',
                     'class_name'            => ServiceReport::class,
+                    'subscription_required' => LicenseLevel::GOLD,
+                    'singleton'             => false,
+                    'read_only'             => false,
+                ])
+            );
+            $df->addType(
+                new SystemResourceType([
+                    'name'                  => 'compliance_setting',
+                    'label'                 => 'Compliance Settings',
+                    'description'           => 'Runtime settings of the compliance package. Administrators read them; the root administrator changes them.',
+                    'class_name'            => ComplianceSetting::class,
                     'subscription_required' => LicenseLevel::GOLD,
                     'singleton'             => false,
                     'read_only'             => false,

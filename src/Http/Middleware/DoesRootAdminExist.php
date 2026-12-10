@@ -5,6 +5,7 @@ namespace DreamFactory\Core\Compliance\Http\Middleware;
 
 use Closure;
 use DreamFactory\Core\Compliance\Models\AdminUser;
+use DreamFactory\Core\Compliance\Models\ComplianceSetting;
 use DreamFactory\Core\Compliance\Utility\MiddlewareHelper;
 
 class DoesRootAdminExist
@@ -36,6 +37,8 @@ class DoesRootAdminExist
             $content['platform'] = [];
         }
         $content['platform']['root_admin_exists'] = AdminUser::doesRootAdminExist();
+        $content['platform']['admins_visible_to_non_root'] =
+            ComplianceSetting::get(ComplianceSetting::ADMINS_VISIBLE_TO_NON_ROOT);
         $response->setContent($content);
 
         return $response;

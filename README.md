@@ -22,3 +22,20 @@ php artisan df:root_admin --admin_id=<id>
 ```
 
 Without `--admin_id` the command lists the administrators and asks for an id (with a single administrator, that administrator is chosen). The previous root administrator is unmarked.
+
+### Letting other administrators view administrators
+
+By default only the root administrator can see the administrator list. The root administrator can let every other administrator view it, read only:
+
+```bash
+# turn on (root administrator's session)
+curl -X PATCH https://<host>/api/v2/system/compliance_setting/admins_visible_to_non_root \
+  -H "X-DreamFactory-Session-Token: <token>" -H "Content-Type: application/json" \
+  -d '{"value": true}'
+```
+
+The admin console's Admins page has the same switch for the root administrator.
+
+- With the setting on, any administrator who is not root, restricted administrators included, can list and view administrators (`GET system/admin`). Creating, changing and deleting them stays with the root administrator.
+- Any administrator can read the setting (`GET system/compliance_setting`), and `system/environment` reports it as `platform.admins_visible_to_non_root`. Only the root administrator can change it.
+- The setting is stored in the `compliance_settings` table. It is off until someone turns it on.

@@ -4,6 +4,7 @@ namespace DreamFactory\Core\Compliance\Http\Middleware;
 
 use DreamFactory\Core\Compliance\Components\RestrictedAdmin;
 use DreamFactory\Core\Compliance\Models\AdminUser;
+use DreamFactory\Core\Compliance\Models\ComplianceSetting;
 use DreamFactory\Core\Compliance\Utility\LicenseCheck;
 use DreamFactory\Core\Compliance\Utility\MiddlewareHelper;
 use DreamFactory\Core\Enums\Verbs;
@@ -45,6 +46,16 @@ class HandleRestrictedAdmin
         }
 
         if (!AdminUser::isCurrentUserRootAdmin()) {
+            // The root admin can let other administrators read the admin list
+            // (system/compliance_setting/admins_visible_to_non_root). Writes stay root-only.
+            if (static::nonRootMayRead(
+                $this->method,
+                (bool)session('user.is_sys_admin'),
+                ComplianceSetting::get(ComplianceSetting::ADMINS_VISIBLE_TO_NON_ROOT)
+            )) {
+                return $next($request);
+            }
+
             return MiddlewareHelper::forbiddenResponse('Only root admin can manage admins.');
         }
 
@@ -90,6 +101,15 @@ class HandleRestrictedAdmin
      *
      * @return bool
      */
+    /**
+     * May an administrator who is not root make this admin request? Only reads,
+     * only by an administrator account, and only when the root admin allows it.
+     */
+    public static function nonRootMayRead(string $method, bool $isSysAdmin, bool $enabled): bool
+    {
+        return $enabled && $isSysAdmin && strtoupper($method) === Verbs::GET;
+    }
+
     public static function isAdminManagementRequest($request)
     {
         foreach (MiddlewareHelper::getRequestTargets($request) as $target) {

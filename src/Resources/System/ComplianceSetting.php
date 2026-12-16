@@ -4,13 +4,16 @@ namespace DreamFactory\Core\Compliance\Resources\System;
 
 use DreamFactory\Core\Compliance\Models\AdminUser;
 use DreamFactory\Core\Compliance\Models\ComplianceSetting as Settings;
+use DreamFactory\Core\Exceptions\BadRequestException;
 use DreamFactory\Core\Exceptions\ForbiddenException;
 use DreamFactory\Core\Resources\BaseRestResource;
 use DreamFactory\Core\Utility\Session;
 
 /**
  * system/compliance_setting: runtime settings of the compliance package.
- * Any administrator can read them; only the root administrator can change them.
+ * Administrators can read them; only the root administrator can change them.
+ * A restricted administrator's role does not include this resource: it reads
+ * the values from system/environment.
  */
 class ComplianceSetting extends BaseRestResource
 {
@@ -35,6 +38,9 @@ class ComplianceSetting extends BaseRestResource
 
     protected function settingName()
     {
+        if (empty($this->resource)) {
+            throw new BadRequestException('Name the setting in the path: system/compliance_setting/{name}.');
+        }
         // definition() throws a 404 for unknown names
         Settings::row($this->resource);
 

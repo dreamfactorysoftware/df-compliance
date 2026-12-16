@@ -37,5 +37,5 @@ curl -X PATCH https://<host>/api/v2/system/compliance_setting/admins_visible_to_
 The admin console's Admins page has the same switch for the root administrator.
 
 - With the setting on, any administrator who is not root, restricted administrators included, can list and view administrators (`GET system/admin`). Creating, changing and deleting them stays with the root administrator.
-- Any administrator can read the setting (`GET system/compliance_setting`), and `system/environment` reports it as `platform.admins_visible_to_non_root`. Only the root administrator can change it.
+- Administrators can read the setting (`GET system/compliance_setting`). Restricted administrators read it from `system/environment`, which reports it as `platform.admins_visible_to_non_root`. Only the root administrator can change it.
 - The setting is stored in the `compliance_settings` table. It is off until someone turns it on.

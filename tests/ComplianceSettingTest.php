@@ -120,6 +120,14 @@ class ComplianceSettingTest extends TestCase
         ComplianceSetting::set('no_such_setting', true);
     }
 
+    public function testChangingASettingNeedsItsNameInThePath()
+    {
+        $resource = (new \ReflectionClass(\DreamFactory\Core\Compliance\Resources\System\ComplianceSetting::class))->newInstanceWithoutConstructor();
+        $this->expectException(BadRequestException::class);
+        $this->expectExceptionMessage('system/compliance_setting/{name}');
+        (new \ReflectionMethod($resource, 'settingName'))->invoke($resource);
+    }
+
     public function testRowsListEverySetting()
     {
         $this->migrate();

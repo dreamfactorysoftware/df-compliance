@@ -4,6 +4,7 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 - The root administrator can let other administrators view the administrator list, read only: `system/compliance_setting/admins_visible_to_non_root` (off by default), reported in `system/environment` as `platform.admins_visible_to_non_root`.
+- Changing a compliance setting without naming it in the path returns a 400 that says where the name goes.
 
 ## [0.6.1] - 2026-11-18
 - Restricted administrators with the Config tab can be given Server Settings (`server_setting/*`) when a root administrator saves their account. Existing restricted administrators with the Config tab receive Server Settings on upgrade.

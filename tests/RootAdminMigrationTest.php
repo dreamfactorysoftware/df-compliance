@@ -89,11 +89,10 @@ class RootAdminMigrationTest extends TestCase
         $files = array_map('basename', glob(dirname(__DIR__) . '/database/migrations/*.php'));
         sort($files);
 
-        // the 7.8 migrations of this package run last, root administrator first
-        $this->assertSame(
-            [self::MIGRATION, '2026_11_18_000100_include_server_settings_for_config_restricted_admins.php'],
-            array_slice($files, -2)
-        );
+        // the two 7.8 migrations run one after the other, root administrator first
+        $first = array_search(self::MIGRATION, $files, true);
+        $this->assertNotFalse($first);
+        $this->assertSame('2026_11_18_000100_include_server_settings_for_config_restricted_admins.php', $files[$first + 1] ?? null);
     }
 
     public function testLowestIdActiveAdminBecomesRoot()

@@ -550,14 +550,14 @@ class RestrictedAdmin
      *
      * @param array $deleteTabs
      * @param array $roleServiceAccess
-     * @param array $accessibleTabs
+     * @param array $selectedTabs
      * @return array
      * @throws \Exception
      */
-    private function deleteRoleServiceAccesses(array $deleteTabs, array $roleServiceAccess, array $accessibleTabs)
+    private function deleteRoleServiceAccesses(array $deleteTabs, array $roleServiceAccess, array $selectedTabs)
     {
         $deleteTabsServiceAccesses = $this->getRoleServiceAccess($deleteTabs, false);
-        $serviceAccessesToDelete = $this->getRoleServiceAccessesForDeletion($deleteTabsServiceAccesses, $roleServiceAccess, $accessibleTabs);
+        $serviceAccessesToDelete = $this->getRoleServiceAccessesForDeletion($deleteTabsServiceAccesses, $roleServiceAccess, $selectedTabs);
 
         foreach ($serviceAccessesToDelete as $deleteAccess) {
             foreach ($roleServiceAccess as $key => $access) {
@@ -611,11 +611,11 @@ class RestrictedAdmin
      *
      * @param $deleteTabsServiceAccesses
      * @param $roleServiceAccess
-     * @param $accessibleTabs
+     * @param $selectedTabs
      * @return array
      * @throws \Exception
      */
-    private function getRoleServiceAccessesForDeletion($deleteTabsServiceAccesses, $roleServiceAccess, $accessibleTabs)
+    private function getRoleServiceAccessesForDeletion($deleteTabsServiceAccesses, $roleServiceAccess, $selectedTabs)
     {
         $accessesToDelete = [];
 
@@ -626,7 +626,7 @@ class RestrictedAdmin
             if (count($existingAccessesToDelete) > 0) $accessesToDelete = array_merge($accessesToDelete, $existingAccessesToDelete);
         }
 
-        $accessesToDelete = $this->filterDeleteAccesses($accessesToDelete, $accessibleTabs);
+        $accessesToDelete = $this->filterDeleteAccesses($accessesToDelete, $selectedTabs);
         return $accessesToDelete;
     }
 
@@ -666,28 +666,22 @@ class RestrictedAdmin
     }
 
     /**
-     * Filter service accesses that are used for other tabs.
+     * Leave out service accesses that a selected tab, or every restricted admin, uses.
      *
      * @param $accessesToDelete
-     * @param $accessibleTabs
+     * @param $selectedTabs
      * @return array
      * @throws \Exception
      */
-    private function filterDeleteAccesses($accessesToDelete, $accessibleTabs)
+    private function filterDeleteAccesses($accessesToDelete, $selectedTabs)
     {
         $result = [];
-        $roleServiceAccessWithTabs = $this->getRoleServiceAccess($accessibleTabs, true, true, false);
+        $usedAccesses = $this->getRoleServiceAccess($selectedTabs);
 
         foreach ($accessesToDelete as $deleteAccess) {
-            $existCounter = 0;
-            foreach ($roleServiceAccessWithTabs as $tab => $tabAccesses) {
-                foreach ($tabAccesses as $access) {
-                    if ($this->compareAccess($access, $deleteAccess)) {
-                        $existCounter++;
-                    }
-                }
+            if (!Arr::first($usedAccesses, fn($access) => $this->compareAccess($access, $deleteAccess))) {
+                $result[] = $deleteAccess;
             }
-            if ($existCounter === 1) $result[] = $deleteAccess;
         }
         return $result;
     }
@@ -705,13 +699,7 @@ class RestrictedAdmin
         $accessibleTabs = self::getTabsOfRole($roleId);
         $tabsToAdd = array_diff($this->tabs, $accessibleTabs);
         $tabsToDelete = array_diff($accessibleTabs, $this->tabs);
-        // a selected tab with a missing service may not be recognised: what it uses stays
-        $incomplete = array_filter($this->tabs, function ($tab) {
-            $tabAccesses = self::getTabsAccessesMap(false)[$tab];
-            return self::getAccessesOnServer($tabAccesses) !== $tabAccesses;
-        });
-        $usedTabs = array_unique(array_merge($accessibleTabs, $incomplete));
-        $roleServiceAccesses = $this->deleteRoleServiceAccesses($tabsToDelete, $roleServiceAccesses, $usedTabs);
+        $roleServiceAccesses = $this->deleteRoleServiceAccesses($tabsToDelete, $roleServiceAccesses, $this->tabs);
         $roleServiceAccesses = $this->addServiceAccess($roleServiceAccesses, $this->getRoleServiceAccess($tabsToAdd, false));
         // kept tabs: only the optional accesses (server_setting/*), so a re-save grants them to roles that
         // predate them without re-adding rows a root admin narrowed

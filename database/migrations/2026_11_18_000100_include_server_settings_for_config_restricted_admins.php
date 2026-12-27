@@ -80,7 +80,7 @@ return new class extends Migration
                     continue;
                 }
 
-                (new RestrictedAdmin($admin->email, $tabs))->updateRestrictedAdminRole();
+                (new RestrictedAdmin($admin->email, $tabs))->updateRestrictedAdminRole(true);
             } catch (\Throwable $e) {
                 Log::warning(
                     'Server Settings were not included for restricted admin ' . $admin->user_id .

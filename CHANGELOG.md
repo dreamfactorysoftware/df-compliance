@@ -8,6 +8,8 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 - Creating and changing restricted administrators: unknown entries in `access_by_tabs` get a 400 that names them, and an account is saved together with its role.
 - A restricted administrator keeps the role when the email address of the account changes.
 - `is_restricted_admin` is a setting of `system/admin`. `system/user` with the `admin` option answers it with a 400 that says so.
+- A tab whose service is not on this server gives no access. Config, Files and Packages keep working with the services that are there. When the service is there again, saving the account with the tab selected gives the access.
+- `php artisan df:restricted_admins` lists restricted administrators whose role covers all services. The upgrade prints and logs the same list and changes no account.
 
 ## [0.6.1] - 2026-11-18
 - Restricted administrators with the Config tab can be given Server Settings (`server_setting/*`) when a root administrator saves their account. Existing restricted administrators with the Config tab receive Server Settings on upgrade.

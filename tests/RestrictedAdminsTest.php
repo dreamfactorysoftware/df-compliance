@@ -854,24 +854,11 @@ class RestrictedAdminsTest extends TestCase
         $rootAdmin->is_root_admin = true;
         $rootAdmin->is_sys_admin = true;
         $rootAdmin->save();
-        $restrictedAdmin = AdminUser::create($this->raAdminData);
-        $restrictedAdmin->is_sys_admin = true;
-        $restrictedAdmin->save();
         Session::setUserInfoWithJWT($rootAdmin);
-        $token = JWTUtilities::makeJWTByUser($rootAdmin->id, $rootAdmin->email);
-        $apiKey = App::find(1)->api_key;
-        $rq = Request::create("http://localhost/api/v2/system/admin", "POST", ['access_by_tabs' => $tabs] + $this->adminRequstData, [], [], [], []);
-        $rq->headers->set('HTTP_X_DREAMFACTORY_SESSION_TOKEN', $token);
-        $rq->headers->set('X-Dreamfactory-API-Key', $apiKey);
-        $rq->setRouteResolver(function () use ($rq) {
-            return (new Route('POST', 'api/{version}/{service}/{resource?}', []))->bind($rq);
-        });
-        $response = m::mock('Illuminate\Http\Response')->shouldReceive('getOriginalContent')->once()->andReturn(['id' => $restrictedAdmin->id])->getMock();
-        $response->shouldReceive('isSuccessful')->once()->andReturn(true);
-        $middleware = new HandleRestrictedAdmin();
-        $middleware->handle($rq, function () use ($response) {
-            return $response;
-        });
+        \Illuminate\Database\Eloquent\Model::reguard();
+        AdminUser::bulkCreate([
+            ['password' => 'test1234-test1234', 'is_restricted_admin' => true, 'access_by_tabs' => $tabs] + $this->raAdminData
+        ]);
         $role = Role::whereName($this->raAdminData['email'] . '\'s role')->first();
         return $role;
     }

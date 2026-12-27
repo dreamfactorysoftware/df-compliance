@@ -4,6 +4,7 @@ namespace DreamFactory\Core\Compliance\Components;
 
 use DreamFactory\Core\Compliance\Enums\ServiceRequestorTypes;
 use DreamFactory\Core\Compliance\Enums\VerbsMask;
+use DreamFactory\Core\Exceptions\BadRequestException;
 use DreamFactory\Core\Exceptions\ForbiddenException;
 use DreamFactory\Core\Models\App;
 use DreamFactory\Core\Models\Role;
@@ -41,6 +42,13 @@ class RestrictedAdmin
     protected $roleId = 0;
 
     /**
+     * Id of the admin account, 0 when it is not known.
+     *
+     * @type int
+     */
+    protected $userId = 0;
+
+    /**
      * Default system service name
      *
      * @type int
@@ -51,12 +59,40 @@ class RestrictedAdmin
      * @param string $email
      * @param array $tabs
      * @param int $roleId
+     * @param int $userId
      */
-    public function __construct(string $email, array $tabs = [], int $roleId = 0)
+    public function __construct(string $email, array $tabs = [], int $roleId = 0, int $userId = 0)
     {
         $this->email = $email;
         $this->tabs = $tabs;
         $this->roleId = $roleId;
+        $this->userId = $userId;
+    }
+
+    /**
+     * Check a value given as access_by_tabs: a list of names of tabs.
+     *
+     * @param mixed $tabs
+     *
+     * @throws BadRequestException
+     */
+    public static function validateTabs($tabs)
+    {
+        $names = array_keys(self::getTabsAccessesMap(false));
+        $allowed = 'Allowed names: ' . implode(', ', $names) . '.';
+        if (!is_array($tabs) || !array_is_list($tabs)) {
+            throw new BadRequestException("'access_by_tabs' must be a list of names. $allowed");
+        }
+
+        $unknown = array_filter($tabs, function ($tab) use ($names) {
+            return !in_array($tab, $names, true);
+        });
+        if (!empty($unknown)) {
+            $unknown = implode(', ', array_map(function ($tab) {
+                return is_string($tab) ? "'$tab'" : json_encode($tab);
+            }, $unknown));
+            throw new BadRequestException("Unknown name in 'access_by_tabs': $unknown. $allowed");
+        }
     }
 
     /**
@@ -66,7 +102,11 @@ class RestrictedAdmin
      */
     public function createRestrictedAdminRole()
     {
-        $role = Role::create(["name" => $this->email . "'s role", "description" => $this->email . "'s admin role", "is_active" => 1,
+        $name = $this->email . "'s role";
+        if (Role::whereName($name)->exists()) {
+            throw new BadRequestException("There is already a role named '$name'. Rename it first, or delete it if it is not used.");
+        }
+        $role = Role::create(["name" => $name, "description" => $this->email . "'s admin role", "is_active" => 1,
             "role_service_access_by_role_id" => $this->getRoleServiceAccess($this->tabs)]);
         $this->roleId = $role["id"];
     }
@@ -103,7 +143,10 @@ class RestrictedAdmin
         if ($role && $role["id"] > 0) {
             Role::deleteById($role["id"]);
             \Cache::forget('role:' . $role["id"]);
-            \Cache::flush();
+            // when the change is stored: until then other requests read the role from the database again
+            \DB::afterCommit(function () {
+                \Cache::flush();
+            });
         }
     }
 
@@ -120,6 +163,7 @@ class RestrictedAdmin
         $isApiDocsTabSpecified = isset($this->tabs) && in_array("apidocs", $this->tabs);
         $isFilesTabSpecified = isset($this->tabs) && in_array("files", $this->tabs);
 
+        $this->forgetCachedAccess($userId);
         $this->handleUserAppRoleRelation($isRestrictedAdmin, $userId, "admin");
         $this->handleUserAppRoleRelation($isApiDocsTabSpecified, $userId, "api_docs");
         $this->handleUserAppRoleRelation($isFilesTabSpecified, $userId, "file_manager");
@@ -146,11 +190,22 @@ class RestrictedAdmin
      */
     public static function getAccessibleTabsByRoleId(int $roleId)
     {
-        $tabsAccessesMap = self::getTabsAccessesMap(false);
-        $userAppRole = UserAppRole::whereRoleId($roleId)->get()->toArray();
-        if (count($userAppRole) === 0) {
-            return array_keys($tabsAccessesMap);
+        if (!UserAppRole::whereRoleId($roleId)->exists()) {
+            return array_keys(self::getTabsAccessesMap(false));
         }
+
+        return self::getTabsOfRole($roleId);
+    }
+
+    /**
+     * Get the tabs a role gives access to, whether an account has the role or not
+     *
+     * @param int $roleId
+     * @return array
+     */
+    private static function getTabsOfRole(int $roleId)
+    {
+        $tabsAccessesMap = self::getTabsAccessesMap(false);
         $roleServiceAccess = RoleServiceAccess::whereRoleId($roleId)->get()->toArray();
 
         foreach ($tabsAccessesMap as $tabName => $tabAccesses) {
@@ -165,18 +220,26 @@ class RestrictedAdmin
     }
 
     /**
-     * Get role by name.
+     * Get the role the account has in the admin app, or else the role by name.
+     * A role keeps its name when the account gets another email. A role that
+     * other accounts have, too, is changed only for the one it is named after.
      *
-     * @return bool
+     * @return array|null
      */
     public function getRole()
     {
-        $roles = Role::whereName($this->email . "'s role")->get()->toArray();
-        if (count($roles) > 0) {
-            return $roles[0];
-        } else {
-            return null;
+        $name = $this->email . "'s role";
+        $links = UserAppRole::whereUserId($this->userId)->whereAppId($this->getAppIdByName('admin'));
+        $role = Role::whereIn('id', $links->select('role_id'))->where('name', 'like', "%@%'s role")->first();
+        if ($role && $role->name === $name) {
+            return $role->toArray();
         }
+
+        $role = $role ?? Role::whereName($name)->first();
+        $isShared = $role && $this->userId > 0 &&
+            UserAppRole::whereRoleId($role->id)->where('user_id', '!=', $this->userId)->exists();
+
+        return $role && !$isShared ? $role->toArray() : null;
     }
 
     /**
@@ -531,7 +594,7 @@ class RestrictedAdmin
      */
     private function getUpdatedRoleAccesses(array $roleServiceAccesses, $roleId)
     {
-        $accessibleTabs = self::getAccessibleTabsByRoleId($roleId);
+        $accessibleTabs = self::getTabsOfRole($roleId);
         $tabsToAdd = array_diff($this->tabs, $accessibleTabs);
         $tabsToDelete = array_diff($accessibleTabs, $this->tabs);
         $roleServiceAccesses = $this->deleteRoleServiceAccesses($tabsToDelete, $roleServiceAccesses, $accessibleTabs);
@@ -645,6 +708,25 @@ class RestrictedAdmin
     }
 
     /**
+     * The access of the admin is read again from the database once the change
+     * is stored, and also when it is not.
+     *
+     * @param int $userId
+     */
+    private function forgetCachedAccess($userId)
+    {
+        $forget = function () use ($userId) {
+            \Cache::forget('user:' . $userId);
+            \Cache::forget('role:' . $this->roleId);
+            foreach (App::whereIn('name', ['admin', 'api_docs', 'file_manager'])->pluck('id') as $appId) {
+                \Cache::forget(UserAppRole::makeRoleIdCacheKey($appId, $userId));
+            }
+        };
+        \DB::afterCommit($forget);
+        \DB::afterRollBack($forget);
+    }
+
+    /**
      * Delete or create userAppRole relation
      *
      * @param $isSpecified
@@ -653,6 +735,11 @@ class RestrictedAdmin
      */
     private function handleUserAppRoleRelation($isSpecified, $userId, $appName)
     {
+        // api docs and file manager may have been removed from this server
+        if ('admin' !== $appName && !App::whereName($appName)->exists()) {
+            return;
+        }
+
         $userAppRoleLink = $this->getUserAppRoleLink($appName, $userId);
         $doesLinkExist = $this->doesUserAppRoleExist($userAppRoleLink);
 

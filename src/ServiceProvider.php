@@ -4,6 +4,7 @@ namespace DreamFactory\Core\Compliance;
 
 use DreamFactory\Core\Compliance\Commands\RootAdmin as RootAdminCommand;
 use DreamFactory\Core\Compliance\Handlers\Events\EventHandler;
+use DreamFactory\Core\Compliance\Resources\System\Admin;
 use DreamFactory\Core\Compliance\Resources\System\ComplianceSetting;
 use DreamFactory\Core\Compliance\Resources\System\ServiceReport;
 use DreamFactory\Core\System\Components\SystemResourceManager;
@@ -73,6 +74,9 @@ class ServiceProvider extends \Illuminate\Support\ServiceProvider
 
     public function register(){
         $this->app->resolving('df.system.resource', function (SystemResourceManager $df) {
+            $df->addType(
+                new SystemResourceType(['class_name' => Admin::class] + $df->getResourceType('admin')->toArray())
+            );
             $df->addType(
                 new SystemResourceType([
                     'name'                  => 'service_report',

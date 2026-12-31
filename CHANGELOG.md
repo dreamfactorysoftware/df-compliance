@@ -9,6 +9,7 @@ This project adheres to [Semantic Versioning](http://semver.org/).
 - A restricted administrator keeps the role when the email address of the account changes.
 - `is_restricted_admin` is a setting of `system/admin`. `system/user` with the `admin` option answers it with a 400 that says so.
 - A tab whose service is not on this server gives no access. Config, Files and Packages keep working with the services that are there. When the service is there again, saving the account with the tab selected gives the access.
+- Tabs of a restricted administrator share some accesses. After saving, the role has the accesses of the selected tabs.
 - `php artisan df:restricted_admins` lists restricted administrators whose role covers all services. The upgrade prints and logs the same list and changes no account.
 
 ## [0.6.1] - 2026-11-18

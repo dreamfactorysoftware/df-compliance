@@ -163,6 +163,39 @@ class RestrictedAdminTabServicesTest extends TestCase
         $this->assertNotContains('schema/data', $this->tabs());
     }
 
+    /**
+     * @return array[] tabs of the account, tabs it is saved with; several tabs of a pair have accesses in common
+     */
+    public static function changedSelections()
+    {
+        return [
+            'config and files to users'    => [['config', 'files'], ['users']],
+            'config and files to nothing'  => [['config', 'files'], []],
+            'config to files'              => [['config'], ['files']],
+            'files to config'              => [['files'], ['config']],
+            'users and packages to limits' => [['users', 'packages'], ['limits']],
+            'users and packages to apps'   => [['users', 'packages'], ['apps']],
+            'files and packages to config' => [['files', 'packages'], ['config']],
+            'limits and scheduler to apps' => [['limits', 'scheduler'], ['apps']],
+            'one of three stays'           => [['config', 'files', 'packages'], ['packages']],
+            'most to one'                  => [array_slice(self::TABS, 1), ['scheduler']],
+            'one to most'                  => [['config'], array_slice(self::TABS, 1)],
+        ];
+    }
+
+    #[DataProvider('changedSelections')]
+    public function testARoleHasTheAccessesOfTheSelectedTabs($before, $after)
+    {
+        $this->create($after);
+        $expected = $this->accesses();
+        $this->save($before);
+        $this->save($after);
+        $this->assertSame($expected, $this->accesses());
+        // saving the same tabs again changes nothing
+        $this->save($after);
+        $this->assertSame($expected, $this->accesses());
+    }
+
     public function testSavingUsesTheServiceWhenItIsThere()
     {
         $this->create(['users']);
@@ -378,5 +411,14 @@ class RestrictedAdminTabServicesTest extends TestCase
         }
 
         return $rows;
+    }
+
+    /**
+     * @return string[] service, component and verbs of every access of the role
+     */
+    private function accesses()
+    {
+        return RoleServiceAccess::whereRoleId($this->roleId())->get()
+            ->map(fn($access) => "$access->service_id $access->component $access->verb_mask")->sort()->values()->all();
     }
 }

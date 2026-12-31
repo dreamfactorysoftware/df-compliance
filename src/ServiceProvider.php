@@ -2,6 +2,7 @@
 
 namespace DreamFactory\Core\Compliance;
 
+use DreamFactory\Core\Compliance\Commands\RestrictedAdmins as RestrictedAdminsCommand;
 use DreamFactory\Core\Compliance\Commands\RootAdmin as RootAdminCommand;
 use DreamFactory\Core\Compliance\Handlers\Events\EventHandler;
 use DreamFactory\Core\Compliance\Resources\System\Admin;
@@ -133,6 +134,7 @@ class ServiceProvider extends \Illuminate\Support\ServiceProvider
     {
         $this->commands([
             RootAdminCommand::class,
+            RestrictedAdminsCommand::class,
         ]);
     }
 }

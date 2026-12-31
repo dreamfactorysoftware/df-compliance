@@ -23,6 +23,18 @@ php artisan df:root_admin --admin_id=<id>
 
 Without `--admin_id` the command lists the administrators and asks for an id (with a single administrator, that administrator is chosen). The previous root administrator is unmarked.
 
+### Tabs of restricted administrators
+
+A tab gives access to the services it stands for, for example `db` for Schema/Data or `files` and `logs` for Files. A tab whose service is not on this server gives no access. When the service is there again, select the tab and save the account.
+
+To list restricted administrators whose role covers all services, with account id, email, role and tab, run:
+
+```bash
+php artisan df:restricted_admins
+```
+
+The command only reads. Several tabs can have the same access; the list then names each of them. The migrations of the package print and log the same list. Saving such an account as the root administrator gives its role the access of the selected tabs. Accesses that were added to the role by hand with other values stay.
+
 ### Letting other administrators view administrators
 
 By default only the root administrator can see the administrator list. The root administrator can let every other administrator view it, read only:

@@ -114,16 +114,21 @@ class RestrictedAdmin
     /**
      * Update role and its service accesses.
      *
+     * @param bool $onlyAdd for migrations: no access of the role is removed
+     *
      * @throws \DreamFactory\Core\Exceptions\BadRequestException
      * @throws \Exception
      */
-    public function updateRestrictedAdminRole()
+    public function updateRestrictedAdminRole(bool $onlyAdd = false)
     {
         $role = $this->getRole();
         $this->validateCurrentUser();
         if (isset($role["id"])) {
             $this->roleId = $role["id"];
             $roleData = Role::selectById($role["id"], ["related" => "role_service_access_by_role_id"]);
+            if (!$onlyAdd) {
+                $roleData["role_service_access_by_role_id"] = $this->removeAccessesWithoutService($roleData["role_service_access_by_role_id"]);
+            }
             $roleData["role_service_access_by_role_id"] = $this->getUpdatedRoleAccesses($roleData["role_service_access_by_role_id"], $role["id"]);
             Role::updateById($role["id"], $roleData);
         } else {
@@ -214,6 +219,16 @@ class RestrictedAdmin
             }
         }
 
+        // Files without the files service has only the logs, which Config has, too: a tab with a
+        // missing service is not recognised by accesses that all belong to another tab of the role
+        foreach ($tabsAccessesMap as $tabName => $tabAccesses) {
+            $onServer = self::getAccessesOnServer($tabAccesses);
+            $ofOtherTabs = array_merge(...array_values(self::removeTab($tabsAccessesMap, $tabName)));
+            if ($onServer !== $tabAccesses && Arr::first($onServer, fn($access) => !in_array($access, $ofOtherTabs)) === null) {
+                $tabsAccessesMap = self::removeTab($tabsAccessesMap, $tabName);
+            }
+        }
+
         $tabs = array_keys($tabsAccessesMap);
 
         return $tabs;
@@ -240,6 +255,50 @@ class RestrictedAdmin
             UserAppRole::whereRoleId($role->id)->where('user_id', '!=', $this->userId)->exists();
 
         return $role && !$isShared ? $role->toArray() : null;
+    }
+
+    /**
+     * Restricted admins whose role covers all services by an access that has
+     * the values of a tab. Reads only.
+     *
+     * @return array[] id, email, role and tab. Several tabs have the same
+     * values: those with a missing service are named, or else all that fit.
+     */
+    public static function getAdminsCoveringAllServices()
+    {
+        $admins = \DB::table('user_to_app_to_role')
+            ->join('user', 'user.id', '=', 'user_to_app_to_role.user_id')
+            ->join('role', 'role.id', '=', 'user_to_app_to_role.role_id')
+            ->join('app', 'app.id', '=', 'user_to_app_to_role.app_id')
+            ->where('app.name', 'admin')
+            ->where('user.is_sys_admin', true)
+            ->whereIn('role.id', RoleServiceAccess::whereNull('service_id')->select('role_id'))
+            ->orderBy('user.id')->orderBy('role.id')
+            ->get(['user.id', 'user.email', 'role.id as role_id', 'role.name as role']);
+
+        $result = [];
+        foreach ($admins as $admin) {
+            $accesses = RoleServiceAccess::whereRoleId($admin->role_id)->get()->toArray();
+            $tabs = $tabsWithoutService = [];
+            foreach (self::getTabsAccessesMap(false) as $tab => $tabAccesses) {
+                foreach ($tabAccesses as $tabAccess) {
+                    if (!Arr::first($accesses, fn($access) => self::isTabAccessWithoutService($access, $tabAccess))) {
+                        continue;
+                    }
+                    $tabs[$tab] = $tab;
+                    $others = self::getAccessesOnServer($tabAccesses);
+                    if (!in_array($tabAccess, $others) && (!$others || self::hasAccessToTab($accesses, $tabAccesses))) {
+                        $tabsWithoutService[$tab] = $tab;
+                    }
+                }
+            }
+            if ($tabs) {
+                $result[] = ['id' => $admin->id, 'email' => $admin->email, 'role' => $admin->role,
+                    'tab' => implode(', ', $tabsWithoutService ?: $tabs)];
+            }
+        }
+
+        return $result;
     }
 
     /**
@@ -331,7 +390,7 @@ class RestrictedAdmin
      * Get service id by service name.
      *
      * @param string $name
-     * @return array
+     * @return int|null null when the service is not on this server
      */
     private static function getServiceIdByName(string $name)
     {
@@ -358,7 +417,8 @@ class RestrictedAdmin
      */
     private static function hasAccessToTab(array $roleServiceAccesses, array $tabAccess)
     {
-        $hasAccess = true;
+        $tabAccess = self::getAccessesOnServer($tabAccess);
+        $hasAccess = !empty($tabAccess);
         foreach ($tabAccess as $access) {
             // optional entries are granted on create/update but not needed to detect the tab, so
             // restricted admins created before server_setting/* existed keep Config. The
@@ -372,6 +432,35 @@ class RestrictedAdmin
         }
 
         return $hasAccess;
+    }
+
+    /**
+     * The accesses of a tab whose service is on this server.
+     *
+     * @param array $tabAccesses
+     * @return array
+     */
+    private static function getAccessesOnServer(array $tabAccesses)
+    {
+        return array_filter($tabAccesses, fn($access) => self::getServiceIdByName(self::getServiceName($access)) !== null);
+    }
+
+    /**
+     * Has an access without a service exactly the values a tab uses for its
+     * service. The system service is always there.
+     *
+     * @param array $roleAccess
+     * @param array $tabAccess
+     * @return bool
+     */
+    private static function isTabAccessWithoutService(array $roleAccess, array $tabAccess)
+    {
+        return $roleAccess["service_id"] === null &&
+            self::getServiceName($tabAccess) !== self::SYSTEM_SERVICE_NAME &&
+            $roleAccess["component"] === $tabAccess["component"] &&
+            $roleAccess["verb_mask"] === $tabAccess["verbMask"] &&
+            $roleAccess["requestor_mask"] === ServiceRequestorTypes::getAllRequestorTypes() &&
+            empty($roleAccess["filters"]);
     }
 
     /**
@@ -475,6 +564,25 @@ class RestrictedAdmin
                 if ($access === $deleteAccess) {
                     $roleServiceAccess = $this->removeAccess($roleServiceAccess, $key);
                 }
+            }
+        }
+
+        return $roleServiceAccess;
+    }
+
+    /**
+     * Remove accesses without a service that have the values of a tab, whether
+     * the tab is selected or not. Accesses with other values stay.
+     *
+     * @param array $roleServiceAccess
+     * @return array
+     */
+    private function removeAccessesWithoutService(array $roleServiceAccess)
+    {
+        $tabAccesses = array_merge(...array_values(self::getTabsAccessesMap(false)));
+        foreach ($roleServiceAccess as $key => $access) {
+            if (Arr::first($tabAccesses, fn($tabAccess) => self::isTabAccessWithoutService($access, $tabAccess))) {
+                $roleServiceAccess = $this->removeAccess($roleServiceAccess, $key);
             }
         }
 
@@ -597,7 +705,13 @@ class RestrictedAdmin
         $accessibleTabs = self::getTabsOfRole($roleId);
         $tabsToAdd = array_diff($this->tabs, $accessibleTabs);
         $tabsToDelete = array_diff($accessibleTabs, $this->tabs);
-        $roleServiceAccesses = $this->deleteRoleServiceAccesses($tabsToDelete, $roleServiceAccesses, $accessibleTabs);
+        // a selected tab with a missing service may not be recognised: what it uses stays
+        $incomplete = array_filter($this->tabs, function ($tab) {
+            $tabAccesses = self::getTabsAccessesMap(false)[$tab];
+            return self::getAccessesOnServer($tabAccesses) !== $tabAccesses;
+        });
+        $usedTabs = array_unique(array_merge($accessibleTabs, $incomplete));
+        $roleServiceAccesses = $this->deleteRoleServiceAccesses($tabsToDelete, $roleServiceAccesses, $usedTabs);
         $roleServiceAccesses = $this->addServiceAccess($roleServiceAccesses, $this->getRoleServiceAccess($tabsToAdd, false));
         // kept tabs: only the optional accesses (server_setting/*), so a re-save grants them to roles that
         // predate them without re-adding rows a root admin narrowed
@@ -638,7 +752,8 @@ class RestrictedAdmin
     private function getTabServicesAccess(array $params)
     {
         $result = array();
-        foreach ($params as $access) {
+        // a tab whose service is not on this server gives no access
+        foreach (self::getAccessesOnServer($params) as $access) {
             array_push($result, [
                 "service_id" => self::getServiceIdByName(self::getServiceName($access)),
                 "component" => $access["component"],

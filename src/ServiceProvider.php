@@ -39,6 +39,7 @@ class ServiceProvider extends \Illuminate\Support\ServiceProvider
         $this->addMiddleware();
         $this->addCommands();
         $this->addAdminGuard();
+        $this->addRoleCleanup();
     }
 
     /**
@@ -70,6 +71,21 @@ class ServiceProvider extends \Illuminate\Support\ServiceProvider
             if (!AdminUser::isOperatorConsole()) {
                 AdminUser::authorizeRunAs($task);
             }
+        });
+    }
+
+    /**
+     * The role made for a restricted admin is deleted with the account. Added
+     * after the admin guard: a deletion that is not allowed ends there.
+     *
+     * @return void
+     */
+    protected function addRoleCleanup()
+    {
+        Event::listen('eloquent.deleting: *', function ($name, array $data) {
+            $model = $data[0] ?? null;
+
+            return $model instanceof User ? AdminUser::deleteWithOwnRole($model) : null;
         });
     }
 

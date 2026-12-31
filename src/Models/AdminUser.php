@@ -43,24 +43,87 @@ class AdminUser extends CoreAdminUser
     /**
      * {@inheritdoc}
      *
-     * With is_restricted_admin the role is saved in the same transaction.
+     * With is_restricted_admin the role is saved in the same transaction. False
+     * together with all tabs makes a restricted admin an ordinary one.
      */
     public static function updateInternal($id, $record, $params = [])
     {
         // the record sent to system/admin/{id} may be in the resource wrapper
         $settings = MiddlewareHelper::getRecords((array)$record)[0] ?? [];
-        if (empty($settings['is_restricted_admin'])) {
+        $isRestricted = !empty($settings['is_restricted_admin']);
+        if (!$isRestricted && !static::isUnrestricted($settings)) {
             return parent::updateInternal($id, $record, $params);
         }
 
-        return DB::transaction(function () use ($id, $record, $params, $settings) {
+        return DB::transaction(function () use ($id, $record, $params, $settings, $isRestricted) {
             // another change of this account waits here, and then reads the role this one stored
             static::whereKey($id)->lockForUpdate()->value('id');
+            // a role that has all tabs already stays: a change of the name alone sends the same settings
+            $restrictedAdmin = new RestrictedAdmin('', userId: (int)$id);
+            $roleId = $isRestricted ? null : $restrictedAdmin->getRestrictingRoleId();
             $result = parent::updateInternal($id, $record, $params);
-            static::saveRestrictedAdminRole(static::find($id), $settings, false);
+            if ($isRestricted) {
+                static::saveRestrictedAdminRole(static::find($id), $settings, false);
+            } elseif ($roleId) {
+                $restrictedAdmin->removeRestriction($roleId);
+            }
 
             return $result;
         });
+    }
+
+    /**
+     * Do the settings say that the admin is not restricted: is_restricted_admin
+     * is false, and access_by_tabs has all tabs. Neither says so alone.
+     *
+     * @param array $settings
+     *
+     * @return bool
+     */
+    protected static function isUnrestricted($settings)
+    {
+        $tabs = $settings['access_by_tabs'] ?? null;
+
+        return isset($settings['is_restricted_admin']) && !$settings['is_restricted_admin'] &&
+            is_array($tabs) && RestrictedAdmin::coversAllTabs($tabs);
+    }
+
+    /**
+     * Delete an admin together with the role made for the account: both or
+     * neither. This runs when the model is about to be deleted, so it holds for
+     * every route that deletes an admin.
+     *
+     * @param \DreamFactory\Core\Models\User $user
+     *
+     * @return false|null false when this deleted the account, null when the
+     * deletion goes on because there is no such role
+     *
+     * @throws \Exception
+     */
+    public static function deleteWithOwnRole($user)
+    {
+        if (!$user->is_sys_admin || static::$deleting === $user) {
+            return null;
+        }
+        $restrictedAdmin = new RestrictedAdmin('', userId: $user->id);
+        if (!$restrictedAdmin->getOwnRole()) {
+            return null;
+        }
+
+        static::$deleting = $user;
+        try {
+            DB::transaction(function () use ($user, $restrictedAdmin) {
+                static::whereKey($user->id)->lockForUpdate()->value('id');
+                $role = $restrictedAdmin->getOwnRole();
+                if (false !== $user->delete() && $role) {
+                    $restrictedAdmin->deleteRoleById($role->id);
+                }
+            });
+        } finally {
+            static::$deleting = null;
+        }
+
+        return false;
     }
 
     /**
@@ -180,6 +243,13 @@ class AdminUser extends CoreAdminUser
      * @var string|null|false
      */
     protected static $consoleCommand = false;
+
+    /**
+     * The admin that deleteWithOwnRole() is deleting.
+     *
+     * @var \DreamFactory\Core\Models\User|null
+     */
+    protected static $deleting = null;
 
     /**
      * Only a root admin may create, change or delete an admin. This runs on

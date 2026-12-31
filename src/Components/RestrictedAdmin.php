@@ -4,11 +4,13 @@ namespace DreamFactory\Core\Compliance\Components;
 
 use DreamFactory\Core\Compliance\Enums\ServiceRequestorTypes;
 use DreamFactory\Core\Compliance\Enums\VerbsMask;
+use DreamFactory\Core\Database\Schema\RelationSchema;
 use DreamFactory\Core\Exceptions\BadRequestException;
 use DreamFactory\Core\Exceptions\ForbiddenException;
 use DreamFactory\Core\Models\App;
 use DreamFactory\Core\Models\Role;
 use DreamFactory\Core\Models\RoleServiceAccess;
+use DreamFactory\Core\Models\User;
 use DreamFactory\Core\Models\UserAppRole;
 use DreamFactory\Core\Utility\Session;
 use Illuminate\Support\Arr;
@@ -56,6 +58,20 @@ class RestrictedAdmin
     const SYSTEM_SERVICE_NAME = "system";
 
     /**
+     * Names of the roles made for restricted admins, as a pattern for "like"
+     *
+     * @type string
+     */
+    const ROLE_NAME_PATTERN = "%@%'s role";
+
+    /**
+     * Tables whose rows are a part of the role, or link it to an account
+     *
+     * @type array
+     */
+    const ROLE_PARTS = ["role_service_access", "lookup", "user_to_app_to_role"];
+
+    /**
      * @param string $email
      * @param array $tabs
      * @param int $roleId
@@ -96,15 +112,24 @@ class RestrictedAdmin
     }
 
     /**
-     * Create role and its service accesses.
+     * Create role and its service accesses. A role with the same name that
+     * nobody and nothing uses, left by an earlier account, is replaced.
      *
      * @throws \Exception
      */
     public function createRestrictedAdminRole()
     {
         $name = $this->email . "'s role";
-        if (Role::whereName($name)->exists()) {
-            throw new BadRequestException("There is already a role named '$name'. Rename it first, or delete it if it is not used.");
+        $existing = Role::whereName($name)->lockForUpdate()->first();
+        if ($existing && $this->isRoleInUse($existing->id)) {
+            $account = $this->getOtherAccounts($existing->id)->orderByDesc('is_sys_admin')->orderBy('id')->value('email');
+            // getRole() finds the role of an account by this name
+            throw new BadRequestException("There is already a role named '$name'. " . ($account ?
+                "The account '$account' has it. Rename the role to '$account's role' first." :
+                "It is used elsewhere. Rename it first."));
+        }
+        if ($existing) {
+            $this->deleteRoleById($existing->id);
         }
         $role = Role::create(["name" => $name, "description" => $this->email . "'s admin role", "is_active" => 1,
             "role_service_access_by_role_id" => $this->getRoleServiceAccess($this->tabs)]);
@@ -146,12 +171,44 @@ class RestrictedAdmin
     {
         $role = $this->getRole();
         if ($role && $role["id"] > 0) {
-            Role::deleteById($role["id"]);
-            \Cache::forget('role:' . $role["id"]);
-            // when the change is stored: until then other requests read the role from the database again
-            \DB::afterCommit(function () {
-                \Cache::flush();
-            });
+            $this->deleteRoleById($role["id"]);
+        }
+    }
+
+    /**
+     * Delete a role and forget what is cached of it.
+     *
+     * @param int $roleId
+     *
+     * @throws \Exception
+     */
+    public function deleteRoleById(int $roleId)
+    {
+        Role::deleteById($roleId);
+        \Cache::forget('role:' . $roleId);
+        // when the change is stored: until then other requests read the role from the database again
+        \DB::afterCommit(function () {
+            \Cache::flush();
+        });
+    }
+
+    /**
+     * Make the account an ordinary admin: its own role is deleted. Of any
+     * other role only the links of this account go.
+     *
+     * @param int $roleId the role the account has in the admin app
+     *
+     * @throws \Exception
+     */
+    public function removeRestriction(int $roleId)
+    {
+        $this->validateCurrentUser();
+        if ($this->getOwnRole()?->id === $roleId) {
+            $this->deleteRoleById($roleId);
+        } else {
+            $this->roleId = $roleId;
+            $this->tabs = [];
+            $this->handleUserAppRole(false, $this->userId);
         }
     }
 
@@ -185,6 +242,28 @@ class RestrictedAdmin
         $allAccessibleTabs = array_keys(self::getTabsAccessesMap(false));
 
         return $allAccessibleTabs == $tabs;
+    }
+
+    /**
+     * Do the tabs give access to all tabs, in any order. A tab that is not
+     * named counts when each of its accesses is an access of a named tab, too:
+     * Roles has nothing that Apps and Users do not have.
+     *
+     * @param array $tabs
+     * @return bool
+     */
+    public static function coversAllTabs(array $tabs)
+    {
+        $map = self::getTabsAccessesMap(false);
+        $named = array_filter($map, fn($tabName) => in_array($tabName, $tabs, true), ARRAY_FILTER_USE_KEY);
+        $accesses = array_merge(...array_values($named));
+        foreach (array_diff_key($map, $named) as $tabAccesses) {
+            if (Arr::first($tabAccesses, fn($access) => !in_array($access, $accesses)) !== null) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -244,8 +323,7 @@ class RestrictedAdmin
     public function getRole()
     {
         $name = $this->email . "'s role";
-        $links = UserAppRole::whereUserId($this->userId)->whereAppId($this->getAppIdByName('admin'));
-        $role = Role::whereIn('id', $links->select('role_id'))->where('name', 'like', "%@%'s role")->first();
+        $role = $this->rolesInAdminApp()->where('name', 'like', self::ROLE_NAME_PATTERN)->first();
         if ($role && $role->name === $name) {
             return $role->toArray();
         }
@@ -255,6 +333,104 @@ class RestrictedAdmin
             UserAppRole::whereRoleId($role->id)->where('user_id', '!=', $this->userId)->exists();
 
         return $role && !$isShared ? $role->toArray() : null;
+    }
+
+    /**
+     * Get the role made for the account: the one it has in the admin app, by
+     * its name, as long as nobody and nothing else uses it.
+     *
+     * @return Role|null
+     */
+    public function getOwnRole()
+    {
+        // nobody else is given the role while it is about to be deleted
+        $role = $this->rolesInAdminApp()->where('name', 'like', self::ROLE_NAME_PATTERN)->lockForUpdate()->first();
+
+        return $role && !$this->isRoleInUse($role->id) ? $role : null;
+    }
+
+    /**
+     * Get the id of the role the account has in the admin app, when the role
+     * does not give access to all tabs.
+     *
+     * @return int|null
+     */
+    public function getRestrictingRoleId()
+    {
+        // nobody else is given the role while its accesses are read and it is about to be deleted
+        $roleId = $this->rolesInAdminApp()->lockForUpdate()->value('id');
+
+        return $roleId && !self::coversAllTabs(self::getTabsOfRole($roleId)) ? $roleId : null;
+    }
+
+    /**
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    private function rolesInAdminApp()
+    {
+        // without an admin app on this server there is no such role
+        $links = UserAppRole::whereUserId($this->userId)->whereIn('app_id', App::whereName('admin')->select('id'));
+
+        return Role::whereIn('id', $links->select('role_id'));
+    }
+
+    /**
+     * Accounts that have the role in any app, without this one.
+     *
+     * @param int $roleId
+     *
+     * @return \Illuminate\Database\Eloquent\Builder
+     */
+    private function getOtherAccounts(int $roleId)
+    {
+        return User::whereIn('id', UserAppRole::whereRoleId($roleId)->select('user_id'))->where('id', '!=', $this->userId);
+    }
+
+    /**
+     * Does another account have the role, or does anything else refer to it: a
+     * key, a service, a limit, a setting of another package. Logs do not count.
+     *
+     * @param int $roleId
+     *
+     * @return bool
+     */
+    private function isRoleInUse(int $roleId)
+    {
+        if ($this->getOtherAccounts($roleId)->exists()) {
+            return true;
+        }
+
+        // data masking may keep a row for every role: it says something about the role only with a setting that is on
+        $hasSetting = fn($query) => $query->whereAny(array_values(array_intersect(
+            ['enabled', 'enforce', 'enforce_ai', 'apply_always'],
+            \Schema::getColumnListing('dm_role_access')
+        )), true);
+        // columns without a foreign key, some of packages that may not be installed
+        $uses = [
+            ['limits', 'role_id', [$roleId]],
+            ['ai_chat_config', 'ai_role_id', [$roleId]],
+            ['ai_budget', 'dimension_id', [$roleId], ['dimension_type' => 'role']],
+            ['dm_caller_column', 'who', ["role:$roleId", "role:$roleId:ai"]],
+        ];
+        foreach ((new Role())->getReferences() as $reference) {
+            if (in_array($reference->type, [RelationSchema::HAS_ONE, RelationSchema::HAS_MANY]) &&
+                !in_array($reference->refTable, self::ROLE_PARTS)
+            ) {
+                $uses[] = [$reference->refTable, $reference->refField[0], [$roleId], 'dm_role_access' === $reference->refTable ? $hasSetting : []];
+            }
+        }
+        foreach ($uses as $use) {
+            [$table, $column, $values, $where] = $use + [3 => []];
+            if (\Schema::hasTable($table) && \DB::table($table)->whereIn($column, $values)->where($where)->exists()) {
+                return true;
+            }
+        }
+
+        // a list of ids in one column
+        $lists = \Schema::hasColumn('ai_connection_config', 'allowed_roles') ?
+            \DB::table('ai_connection_config')->whereNotNull('allowed_roles')->pluck('allowed_roles')->all() : [];
+
+        return Arr::first($lists, fn($list) => in_array($roleId, (array)json_decode($list, true))) !== null;
     }
 
     /**

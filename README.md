@@ -27,11 +27,11 @@ Without `--admin_id` the command lists the administrators and asks for an id (wi
 
 A tab gives access to the services it stands for, for example `db` for Schema/Data or `files` and `logs` for Files. A tab whose service is not on this server gives no access. When the service is there again, select the tab and save the account.
 
-Each restricted administrator has a role of its own, named `<email>'s role`. It is made and deleted with the account:
+Each restricted administrator has a role of its own, named `<email>'s role` after the address the account had when it was made. It is made and deleted with the account:
 
 - Saving the account as the root administrator with every tab selected (`PATCH system/admin/{id}` with `is_restricted_admin` set to `false` and all tabs in `access_by_tabs`; `roles` may be left out, as `apps` and `users` include it) makes it an ordinary administrator again and deletes the role. With `false` and fewer tabs, or without `access_by_tabs`, the role stays as it is. A role that has all tabs already stays, too.
 - Deleting the account deletes the role, too.
-- A role that another account, a key, a service or a setting uses is not deleted. The account is only taken off it.
+- A role that another account, a key, a service or a setting uses is not deleted. The account is only taken off it in the apps `admin`, `api_docs` and `file_manager`.
 - Creating an account replaces a role of that name when nothing uses it. When it is in use, the request gets a 400 that names the account that has the role, or says that it is used elsewhere. Rename the role first.
 
 To list restricted administrators whose role covers all services, with account id, email, role and tab, run:

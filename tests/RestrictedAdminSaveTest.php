@@ -565,6 +565,28 @@ class RestrictedAdminSaveTest extends TestCase
         }
     }
 
+    public function testRoleOfOthersStaysWithTrueAndAllTabs()
+    {
+        foreach (['admin', 'user', 'key'] as $user) {
+            \DB::beginTransaction();
+            try {
+                $this->send('POST', 'admin', ['resource' => [$this->restricted('a', ['users', 'files']), $this->record('b')]]);
+                [$a, $role] = [$this->id('a'), $this->roleId('a')];
+                $this->useRole($user, $role);
+                $before = $this->storedRoles();
+
+                $response = $this->send('PATCH', "admin/$a", ['is_restricted_admin' => true, 'access_by_tabs' => self::TABS]);
+
+                $this->assertSame(200, $response->getStatusCode());
+                $this->assertFalse(UserAppRole::whereUserId($a)->exists(), $user);
+                $before['user_to_app_to_role'] = array_values(array_filter($before['user_to_app_to_role'], fn($link) => $link['user_id'] != $a));
+                $this->assertSame($before, $this->storedRoles(), $user);
+            } finally {
+                \DB::rollBack();
+            }
+        }
+    }
+
     public function testRestrictionOfSeveralAccountsIsRemoved()
     {
         $free = ['is_restricted_admin' => false, 'access_by_tabs' => self::withoutTab('roles')];

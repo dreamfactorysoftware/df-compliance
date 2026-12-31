@@ -162,7 +162,8 @@ class RestrictedAdmin
     }
 
     /**
-     * Delete role by user id.
+     * Delete role by user id. Of a role that is used elsewhere, too, only the
+     * links of this account go.
      *
      * @throws \DreamFactory\Core\Exceptions\BadRequestException
      * @throws \Exception
@@ -171,7 +172,7 @@ class RestrictedAdmin
     {
         $role = $this->getRole();
         if ($role && $role["id"] > 0) {
-            $this->deleteRoleById($role["id"]);
+            $this->isRoleInUse($role["id"]) ? $this->removeLinks($role["id"]) : $this->deleteRoleById($role["id"]);
         }
     }
 
@@ -203,13 +204,21 @@ class RestrictedAdmin
     public function removeRestriction(int $roleId)
     {
         $this->validateCurrentUser();
-        if ($this->getOwnRole()?->id === $roleId) {
-            $this->deleteRoleById($roleId);
-        } else {
-            $this->roleId = $roleId;
-            $this->tabs = [];
-            $this->handleUserAppRole(false, $this->userId);
-        }
+        $this->getOwnRole()?->id === $roleId ? $this->deleteRoleById($roleId) : $this->removeLinks($roleId);
+    }
+
+    /**
+     * Take the account off a role in the apps admin, api_docs and file_manager.
+     *
+     * @param int $roleId
+     *
+     * @return void
+     */
+    private function removeLinks(int $roleId)
+    {
+        $this->roleId = $roleId;
+        $this->tabs = [];
+        $this->handleUserAppRole(false, $this->userId);
     }
 
     /**

@@ -2,6 +2,7 @@
 
 namespace DreamFactory\Core\Compliance\Models;
 
+use DreamFactory\Core\Compliance\Components\RestrictedAdmin;
 use DreamFactory\Core\Compliance\Utility\MiddlewareHelper;
 use DreamFactory\Core\Exceptions\ForbiddenException;
 use DreamFactory\Core\Models\BaseSystemLookup;
@@ -12,10 +13,80 @@ use DreamFactory\Core\Models\UserAppRole;
 use DreamFactory\Core\Utility\Session;
 use DreamFactory\Core\Models\AdminUser as CoreAdminUser;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\Console\Input\ArgvInput;
 
 class AdminUser extends CoreAdminUser
 {
+    /**
+     * {@inheritdoc}
+     *
+     * A restricted admin and its role are saved in one transaction per record:
+     * both or neither, also in a request with several records, where the
+     * continue and rollback options decide about the other records.
+     */
+    protected static function createInternal($record, $params = [])
+    {
+        if (empty($record['is_restricted_admin'])) {
+            return parent::createInternal($record, $params);
+        }
+
+        return DB::transaction(function () use ($record, $params) {
+            $result = parent::createInternal($record, $params);
+            // the result has only the fields that were asked for
+            static::saveRestrictedAdminRole(static::whereEmail($record['email'])->first(), $record, true);
+
+            return $result;
+        });
+    }
+
+    /**
+     * {@inheritdoc}
+     *
+     * With is_restricted_admin the role is saved in the same transaction.
+     */
+    public static function updateInternal($id, $record, $params = [])
+    {
+        // the record sent to system/admin/{id} may be in the resource wrapper
+        $settings = MiddlewareHelper::getRecords((array)$record)[0] ?? [];
+        if (empty($settings['is_restricted_admin'])) {
+            return parent::updateInternal($id, $record, $params);
+        }
+
+        return DB::transaction(function () use ($id, $record, $params, $settings) {
+            // another change of this account waits here, and then reads the role this one stored
+            static::whereKey($id)->lockForUpdate()->value('id');
+            $result = parent::updateInternal($id, $record, $params);
+            static::saveRestrictedAdminRole(static::find($id), $settings, false);
+
+            return $result;
+        });
+    }
+
+    /**
+     * Create, update or delete the role of a restricted admin. All tabs
+     * selected means no role.
+     *
+     * @param AdminUser $admin
+     * @param array     $settings the record with access_by_tabs
+     * @param bool      $isNew
+     *
+     * @throws \Exception
+     */
+    protected static function saveRestrictedAdminRole($admin, array $settings, $isNew)
+    {
+        $tabs = $settings['access_by_tabs'] ?? [];
+        RestrictedAdmin::validateTabs($tabs);
+        $restrictedAdmin = new RestrictedAdmin($admin->email, $tabs, 0, $admin->id);
+
+        if (!RestrictedAdmin::isAllTabs($tabs)) {
+            $isNew ? $restrictedAdmin->createRestrictedAdminRole() : $restrictedAdmin->updateRestrictedAdminRole();
+            $restrictedAdmin->handleUserAppRole(true, $admin->id);
+        } elseif (!$isNew) {
+            $restrictedAdmin->deleteRole();
+        }
+    }
+
     /**
      * Get Admin by email.
      *

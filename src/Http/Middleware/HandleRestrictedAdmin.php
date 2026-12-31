@@ -8,6 +8,7 @@ use DreamFactory\Core\Compliance\Models\ComplianceSetting;
 use DreamFactory\Core\Compliance\Utility\LicenseCheck;
 use DreamFactory\Core\Compliance\Utility\MiddlewareHelper;
 use DreamFactory\Core\Enums\Verbs;
+use DreamFactory\Core\Exceptions\BadRequestException;
 
 use Closure;
 
@@ -20,12 +21,6 @@ class HandleRestrictedAdmin
     const OWN_ACCOUNT_RESOURCES = ['profile', 'session', 'password'];
 
     private $method;
-    private $reqPayload = [];
-    private $reqRecords = null;
-    private $resContent;
-    private $request;
-    private $response;
-    private $isRestrictedAdmin = false;
 
     /**
      * @param         $request
@@ -36,7 +31,6 @@ class HandleRestrictedAdmin
      */
     function handle($request, Closure $next)
     {
-        $this->request = $request;
         $this->method = $request->getMethod();
 
         // Authorize BEFORE running the downstream handler. A rejected caller
@@ -59,34 +53,28 @@ class HandleRestrictedAdmin
             return MiddlewareHelper::forbiddenResponse('Only root admin can manage admins.');
         }
 
-        $this->reqPayload = MiddlewareHelper::getPayload($request);
-        $this->reqRecords = MiddlewareHelper::getRecordList($this->reqPayload);
-        $this->isRestrictedAdmin = $this->isRestrictedAdmin();
-
-        if ($this->isRestrictedAdmin && in_array($this->method, self::RESTRICTED_ADMIN_METHODS)) {
-            if (!LicenseCheck::isGoldLicense()) {
+        if (in_array($this->method, self::RESTRICTED_ADMIN_METHODS)) {
+            $records = MiddlewareHelper::getRecords(MiddlewareHelper::getPayload($request));
+            $isRestrictedAdmin = $this->isRestrictedAdmin($records);
+            if ($isRestrictedAdmin && !LicenseCheck::isGoldLicense()) {
                 return MiddlewareHelper::forbiddenResponse('Restricted admins are not available for your license. Please upgrade to Gold.');
             }
-        }
 
-        // Authorization passed. Now run the handler.
-        $this->response = $next($request);
-        $this->resContent = $this->response;
-
-        // Post-process restricted-admin role creation. This needs the
-        // response, so it stays after $next.
-        if ($this->isRestrictedAdmin && in_array($this->method, self::RESTRICTED_ADMIN_METHODS) &&
-            static::isRoutedToAdmins($request) && $this->response->isSuccessful()
-        ) {
+            // Checked for all records before the first one is saved. The
+            // system/admin resource saves an admin together with its role.
             try {
-                $this->resContent = $this->response->getOriginalContent();
-                $this->handleRestrictedAdmin();
-            } catch (\Throwable $e) {
+                if ($isRestrictedAdmin && !static::isRoutedToAdmins($request)) {
+                    throw new BadRequestException("Restricted admins are created and changed with system/admin.");
+                }
+                foreach ($records as $record) {
+                    RestrictedAdmin::validateTabs($record['access_by_tabs'] ?? []);
+                }
+            } catch (BadRequestException $e) {
                 return MiddlewareHelper::errorResponse($e);
             }
         }
 
-        return $this->response;
+        return $next($request);
     }
 
     /**
@@ -167,148 +155,20 @@ class HandleRestrictedAdmin
     }
 
     /**
-     * Replace request payload with restricted admin role linked to the admin
+     * Do the records of the request ask for a restricted admin
      *
-     * @return void
-     * @throws \Exception
-     */
-    private function handleRestrictedAdmin()
-    {
-        foreach ($this->getAdminsData() as $adminData) {
-            $this->handleAdminRole($adminData);
-        }
-    }
-
-    /**
-     * Create, update or delete restricted admin role
-     *
-     * @param $adminData
-     * @return void
-     * @throws \Exception
-     */
-    private function handleAdminRole($adminData)
-    {
-        $accessByTabs = $this->getAccessTabs($adminData);
-        $restrictedAdminHelper = new RestrictedAdmin($adminData["email"], $accessByTabs);
-        $isRestrictedAdmin = $adminData['is_restricted_admin'] ?? false;
-        $notAllTabsSelected = !RestrictedAdmin::isAllTabs($accessByTabs);
-
-        switch ($this->method) {
-            case 'POST':
-                {
-                    if ($isRestrictedAdmin && $notAllTabsSelected) {
-                        $restrictedAdminHelper->createRestrictedAdminRole();
-                        $restrictedAdminHelper->handleUserAppRole($isRestrictedAdmin, $adminData['id']);
-                    }
-                    break;
-                }
-            case 'PUT':
-            case 'PATCH':
-                {
-                    if ($isRestrictedAdmin && $notAllTabsSelected) {
-                        $restrictedAdminHelper->updateRestrictedAdminRole();
-                        $restrictedAdminHelper->handleUserAppRole($isRestrictedAdmin, $adminData['id']);
-                    } else {
-                        $restrictedAdminHelper->deleteRole();
-                    }
-                    break;
-                }
-        }
-    }
-
-    /**
-     * Does the request payload ask for a restricted admin
+     * @param array $records
      *
      * @return bool
      */
-    private function isRestrictedAdmin()
+    private function isRestrictedAdmin(array $records)
     {
-        foreach ($this->reqRecords ?? [$this->reqPayload] as $adminData) {
+        foreach ($records as $adminData) {
             if (is_array($adminData) && !empty($adminData['is_restricted_admin'])) {
                 return true;
             }
         }
 
         return false;
-    }
-
-    /**
-     * Get data for RA (from request and response)
-     *
-     * @return array
-     */
-    private function getAdminsData()
-    {
-        $adminsData = [];
-
-        $isResourceWrapped = isset($this->resContent['resource']);
-        if ($isResourceWrapped) {
-            $adminsData = $this->addParams($this->resContent['resource']);
-        } else if (!isset($this->resContent['id'])) {
-            $adminsData = $this->addParams($this->resContent);
-        } else {
-            $adminId = $this->resContent['id'];
-            $adminsData[] = $this->addRestrictedAdminParameters(AdminUser::whereId($adminId)->first()->toArray());
-        }
-
-        return $adminsData;
-    }
-
-    function addParams($data)
-    {
-        $result = [];
-        foreach ($data as $key => $adminData) {
-            $adminId = $adminData['id'];
-            $result[] = $this->addRestrictedAdminParameters(AdminUser::whereId($adminId)->first()->toArray());
-        }
-
-        return $result;
-    }
-
-    /**
-     * Get tabs that were selected in the widget
-     *
-     * @param $adminData
-     * @return array
-     */
-    private function addRestrictedAdminParameters($adminData)
-    {
-        $adminEmail = $adminData['email'] ?? '';
-
-        if (null !== $this->reqRecords) {
-            foreach ($this->reqRecords as $adminRequestData) {
-                if (is_array($adminRequestData) && $adminEmail === ($adminRequestData['email'] ?? null)) {
-                    $adminData['access_by_tabs'] = $this->getAccessTabs($adminRequestData);
-                    $adminData['is_restricted_admin'] = $this->getIsRestrictedAdmin($adminRequestData);
-                }
-            }
-        } else {
-            $adminData['access_by_tabs'] = $this->getAccessTabs($this->reqPayload);
-            $adminData['is_restricted_admin'] = $this->getIsRestrictedAdmin($this->reqPayload);
-        }
-
-        return $adminData;
-    }
-
-    /**
-     * Get accessible tabs from admin request data
-     *
-     * @param $adminData
-     * @return array
-     */
-    private function getAccessTabs($adminData)
-    {
-        return $adminData['access_by_tabs'] ?? [];
-    }
-
-    /**
-     * Get is_restricted_admin tabs from admin request data
-     *
-     * @param $adminData
-     * @return array
-     */
-    private function getIsRestrictedAdmin($adminData)
-    {
-        return $adminData['is_restricted_admin'] ?? [];
     }
 }
